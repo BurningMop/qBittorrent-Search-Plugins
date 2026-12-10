@@ -1,4 +1,4 @@
-# VERSION: 1.1
+# VERSION: 1.11
 # AUTHORS: BurningMop (burning.mop@yandex.com)
 
 # LICENSING INFORMATION
@@ -245,6 +245,8 @@ class mypornclub(object):
                     return
 
                 self.row["engine_url"] = self.url
+
+                self.row["name"] = self.row["name"].splitlines()[0]
 
                 if self.web_seed:
                     self.row["name"] = "💥 " + self.row["name"]
