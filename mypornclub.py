@@ -276,6 +276,10 @@ class mypornclub(object):
             self.pagination_regex, retrievedHtml, re.MULTILINE
         )
         pagination_pages = [x.group() for x in pagination_matches]
+
+        if not pagination_pages:
+            return
+
         lastPage = int(
             pagination_pages[0]
             .replace("<div>", "")
