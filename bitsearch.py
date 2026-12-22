@@ -1,5 +1,6 @@
-# VERSION: 1.3
+# VERSION: 2.0
 # AUTHORS: BurningMop (burning.mop@yandex.com)
+# CONTRIBUTORS: Community update for bitsearch.eu JSON API
 
 # LICENSING INFORMATION
 # Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -20,243 +21,89 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-import math
-import re
-import time
-from datetime import datetime
-from html.parser import HTMLParser
+import datetime
+import json
+from urllib.parse import quote, unquote
 
-from helpers import download_file, retrieve_url
-from novaprinter import prettyPrinter, anySizeToBytes
+from helpers import retrieve_url
+from novaprinter import prettyPrinter
 
-class bitsearch(object):
-    url = 'https://bitsearch.to'
-    name = 'Bit Search'
+
+_DEFAULT_TRACKERS = (
+    "&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce"
+    "&tr=udp%3A%2F%2Fopen.stealth.si%3A80%2Fannounce"
+    "&tr=udp%3A%2F%2Ftracker.torrent.eu.org%3A451%2Fannounce"
+    "&tr=udp%3A%2F%2Fopen.demonii.com%3A1337%2Fannounce"
+)
+
+
+class bitsearch:
+    """qBittorrent search plugin for bitsearch.eu JSON API."""
+
+    url = "https://bitsearch.eu"
+    name = "BitSearch"
     supported_categories = {
-        'all': 'all'
+        "all": "",
+        "movies": "2",
+        "music": "7",
+        "games": "6",
+        "software": "5",
+        "tv": "3",
+        "anime": "4",
+        "books": "9",
     }
 
-    results_regex = r'Found\s+<span.+>\d+<\/span>'
+    def download_torrent(self, download_url: str) -> None:
+        print(download_url + " " + download_url)
 
-    class MyHtmlParser(HTMLParser):
+    @staticmethod
+    def _parse_iso_ts(value: object) -> int:
+        if not isinstance(value, str) or not value:
+            return -1
+        try:
+            iso = value[:-1] + "+00:00" if value.endswith("Z") else value
+            return int(datetime.datetime.fromisoformat(iso).timestamp())
+        except ValueError:
+            return -1
 
-        def error(self, message):
-            pass
+    def search(self, what: str, cat: str = "all") -> None:
+        query = quote(unquote(what).strip())
+        cat_id = self.supported_categories.get(cat.lower(), "")
+        cat_param = f"&category={cat_id}" if cat_id else ""
 
-        MAIN, DIV, SPAN, A = ('main', 'div', 'span', 'a')
+        for page in range(1, 4):
+            api_url = f"{self.url}/api/v1/search?q={query}&page={page}&limit=50{cat_param}"
+            raw = retrieve_url(api_url)
+            if not raw:
+                break
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                break
 
-        search_results_main_class_name = 'mx-auto'
-        search_results_list_class_name = 'space-y-4'
-        search_results_item_container_class_name = 'bg-white'
-        search_results_item_class_name = 'items-start'
-        search_results_torrent_info_class_name = 'flex-1'
-        search_results_item_metadata_class_name = 'items-center'
-        search_results_item_metadata_numbers_class_name = 'font-medium'
-        search_results_item_download_class_name = 'space-y-2'
-        search_results_item_mobile_download_class_name = 'sm:hidden'
+            results = payload.get("results") or []
+            if not results:
+                break
 
-        def __init__(self, url):
-            HTMLParser.__init__(self)
+            for item in results:
+                infohash = item.get("infohash")
+                title = item.get("title")
+                item_id = item.get("id")
+                if not infohash or not title:
+                    continue
+                size_bytes = item.get("size")
+                prettyPrinter(
+                    {
+                        "link": f"magnet:?xt=urn:btih:{infohash}&dn={quote(title)}{_DEFAULT_TRACKERS}",
+                        "name": title,
+                        "size": f"{size_bytes} B" if isinstance(size_bytes, int) and size_bytes > 0 else "-1",
+                        "seeds": int(item["seeders"]) if item.get("seeders") is not None else -1,
+                        "leech": int(item["leechers"]) if item.get("leechers") is not None else -1,
+                        "engine_url": self.url,
+                        "desc_link": f"{self.url}/torrent/{item_id}" if item_id else self.url,
+                        "pub_date": self._parse_iso_ts(item.get("createdAt") or item.get("updatedAt")),
+                    }
+                )
 
-            self.url = url
-            self.row = {}
-
-            self.column = 0
-            self.metadata = 0
-            self.results = 0
-
-            self.insideMain = False
-            self.insideSearchResultList = False
-            self.insideSearchResultItemContainer = False
-            self.insideSearchResultItem = False
-            self.insideTorrentInfo = False
-            self.insideName = False
-            self.insideStats = False
-            self.insideSwarm = False
-            self.insideDownload = False
-            self.insideMobileDownload = False
-            self.shouldGetName = False
-            self.shouldGetData = False
-
-            self.cssClasses = []
-
-        def handle_starttag(self, tag, attrs):
-            params = dict(attrs)
-            cssClasses = params.get('class', '')
-
-            if tag == self.MAIN and self.search_results_main_class_name in cssClasses:
-                self.insideMain = True
-                return
-
-            if self.insideMain and tag == self.DIV and self.search_results_list_class_name in cssClasses:
-                self.insideSearchResultList = True
-                return
-
-            if self.insideSearchResultList and tag == self.DIV and self.search_results_item_container_class_name in cssClasses:
-                self.insideSearchResultItemContainer = True
-                return
-
-            if self.insideSearchResultItemContainer and tag == self.DIV and self.search_results_item_class_name in cssClasses:
-                self.insideSearchResultItem = True
-                return
-
-            if self.insideSearchResultItem and tag == self.DIV and self.search_results_torrent_info_class_name in cssClasses:
-                self.insideTorrentInfo = True
-                return
-
-            if self.insideSearchResultItem and tag == self.DIV and self.search_results_item_metadata_class_name in cssClasses:
-                if self.metadata == 0:
-                    self.insideName = True
-                    self.metadata = 1
-                    return
-                if self.metadata == 1:
-                    # stats
-                    self.insideName = False
-                    self.insideStats = True
-                    self.column = 0
-                    self.metadata = 2
-                    return
-                if self.metadata == 2:
-                    # swarm
-                    self.insideStats = False
-                    self.insideSwarm = True
-                    self.column = 0
-                    self.metadata = 3
-                    return
-
-            if self.insideName and tag == self.A:
-                self.shouldGetName = True
-                href = params.get('href')
-                link = f'{self.url}{href}'
-                self.row['desc_link'] = link
-                return
-
-            if self.insideStats and tag == self.SPAN and len(cssClasses) == 0:
-                self.column += 1
-                self.shouldGetData = True
-                return
-
-            if self.insideSwarm and tag == self.SPAN and self.search_results_item_metadata_numbers_class_name in cssClasses:
-                self.column += 1
-                self.shouldGetData = True
-                return
-
-            if self.insideSearchResultItem and tag == self.DIV and self.search_results_item_download_class_name in cssClasses:
-                self.insideDownload = True
-                return
-
-            if self.insideSearchResultItemContainer and tag == self.DIV and self.search_results_item_mobile_download_class_name in cssClasses:
-                self.insideMobileDownload = True
-                return
-
-            if self.insideDownload and tag == self.A:
-                href = params.get('href')
-                if href.startswith('magnet'):
-                    self.row['link'] = href
-                return
-
-        def handle_data(self, data):
-            if self.shouldGetName:
-                self.row['name'] = data.strip()
-                self.shouldGetName = False
-                return
-
-            if self.insideStats and self.shouldGetData:
-                if self.column == 2:
-                    self.row['size'] = data.replace(' ', '')
-                    self.shouldGetData = False
-                    return
-                if self.column == 3:
-                    self.row['pub_date'] = int(datetime.strptime(data.strip(), "%m/%d/%Y").timestamp())
-                    self.shouldGetData = False
-                    return
-
-            if self.insideSwarm and self.shouldGetData:
-                if self.column == 1:
-                    self.row['seeds'] = data
-                    self.shouldGetData = False
-                    return
-                if self.column == 2:
-                    self.row['leech'] = data
-                    self.shouldGetData = False
-                    return
-
-        def handle_endtag(self, tag):
-            if self.insideSwarm and tag == self.DIV:
-                self.insideSwarm = False
-                self.column = 0
-                self.metadata = 0
-                return
-
-            if self.insideTorrentInfo and tag == self.DIV and not self.insideName and not self.insideStats and not self.insideSwarm:
-                self.insideTorrentInfo = False
-                return
-
-            if self.insideDownload and tag == self.DIV:
-                self.insideDownload = False
-                return
-
-            if self.insideMobileDownload and tag == self.DIV:
-                self.insideMobileDownload = False
-                return
-
-            if (tag == self.DIV
-                    and not self.insideDownload
-                    and not self.insideTorrentInfo
-                    and not self.insideMobileDownload
-                    and self.insideSearchResultItem):
-                self.insideSearchResultItem = False
-                return
-
-            if tag == self.DIV and not self.insideSearchResultItem and self.insideSearchResultItemContainer:
-                self.insideSearchResultItemContainer = False
-                self.row['engine_url'] = self.url
-                prettyPrinter(self.row)
-                self.column = 0
-                self.metadata = 0
-                return
-
-            if tag == self.DIV and not self.insideSearchResultItem and self.insideSearchResultList:
-                self.insideSearchResultList = False
-                return
-
-            if tag == self.MAIN and self.insideMain:
-                self.insideMain = False
-                return
-
-    def download_torrent(self, info):
-        print(download_file(info))
-
-    def search(self, what, cat='all'):
-        parser = self.MyHtmlParser(self.url)
-        what = what.replace('%20', '+')
-        what = what.replace(' ', '+')
-        page = 1
-
-        page_url = f'{self.url}/search?q={what}&page={page}'
-        retrievedHtml = retrieve_url(page_url)
-        results_matches = re.finditer(self.results_regex, retrievedHtml, re.MULTILINE)
-        results_array = [x.group() for x in results_matches]
-
-        if len(results_array) > 0:
-            results = int(re.search(r'\d+', results_array[0]).group(0))
-            pages = math.ceil(results / 20)
-        else:
-            pages = 0
-
-        page += 1
-
-        if pages > 0:
-            parser.feed(retrievedHtml)
-
-            while page <= min(pages, 10):
-                page_url = f'{self.url}/search?q={what}&page={page}'
-
-                try:
-                    retrievedHtml = retrieve_url(page_url)
-                    parser.feed(retrievedHtml)
-                except:
-                    pass
-                page += 1
-                time.sleep(0.75)
-        parser.close()
+            if len(results) < 50:
+                break
